@@ -1184,10 +1184,13 @@ class AuctionScreen extends StatefulWidget {
 
 class _AuctionState extends State<AuctionScreen> {
   late final Timer _timer;
+  Timer? _pollTimer;
   int secs = 300;
   int current = 0;
-  int step = 2000;
-  bool wonShown = false;
+  int minStep = 2000;
+  int selectedStep = 2000;
+  bool isEndedStatus = false;
+  bool resultShown = false;
   int? auctionId;
   int? auctionOrderId;
   int? auctionProductId;
@@ -1206,32 +1209,158 @@ class _AuctionState extends State<AuctionScreen> {
   PusherChannelsFlutter? _pusher;
   String? _subscribedChannel;
 
-  bool get ended => secs == 0;
+  bool get ended => isEndedStatus || secs == 0;
 
   @override
   void initState() {
     super.initState();
     _loadAuctionFromBackend();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted || secs == 0) return;
+      if (!mounted || ended) return;
       setState(() => secs--);
-      if (secs == 0 && bids.isNotEmpty && bids.first.key == 'Anda' && !wonShown) {
-        wonShown = true;
-        push(
-          context,
-          MenangLelangScreen(
-            amount: current,
-            orderId: auctionOrderId,
-            productId: auctionProductId,
-            grade: auctionGrade,
-            category: auctionCategory,
-            title: lotTitle,
-            seller: lotSeller,
-            photoUrl: productPhoto,
-          ),
-        );
+      if (secs == 0) {
+        _pollAuctionState();
       }
     });
+    _pollTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (!mounted || ended || auctionId == null) return;
+      _pollAuctionState();
+    });
+  }
+
+  bool _isCurrentUser({int? userId, String? name}) {
+    if (userId != null && ApiService.currentBuyerId != null) {
+      return userId == ApiService.currentBuyerId;
+    }
+    if (name != null && name.isNotEmpty) {
+      return name.toLowerCase() == ApiService.currentBuyerName.toLowerCase() ||
+          name == 'Anda';
+    }
+    return false;
+  }
+
+  void _onAuctionEnded({
+    int? winnerId,
+    String? winnerName,
+    required int finalPrice,
+    int? orderId,
+  }) {
+    if (!mounted) return;
+    if (orderId != null) auctionOrderId = orderId;
+
+    final isMe = _isCurrentUser(userId: winnerId, name: winnerName) ||
+        (winnerId == null &&
+            (winnerName == null || winnerName.isEmpty) &&
+            bids.isNotEmpty &&
+            bids.first.key == 'Anda');
+
+    setState(() {
+      isEndedStatus = true;
+      secs = 0;
+      current = finalPrice;
+      if (winnerName != null && winnerName.isNotEmpty) {
+        final displayName = isMe ? 'Anda' : winnerName;
+        if (bids.isEmpty || bids.first.key != displayName) {
+          bids.insert(0, MapEntry(displayName, finalPrice));
+        }
+      }
+    });
+
+    if (resultShown) return;
+    resultShown = true;
+
+    if (isMe) {
+      push(
+        context,
+        MenangLelangScreen(
+          amount: finalPrice,
+          orderId: auctionOrderId,
+          productId: auctionProductId,
+          grade: auctionGrade,
+          category: auctionCategory,
+          title: lotTitle,
+          seller: lotSeller,
+          photoUrl: productPhoto,
+        ),
+      );
+    } else {
+      final hasWinner = winnerName != null && winnerName.isNotEmpty;
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: const Row(children: [
+            Icon(Icons.gavel_rounded, color: C.navy),
+            SizedBox(width: 8),
+            Text('Lelang Berakhir', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
+          ]),
+          content: Text(
+            hasWinner
+                ? 'Sesi lelang telah ditutup oleh penjual.\nPemenang: $winnerName dengan tawaran ${rp(finalPrice)}.'
+                : 'Sesi lelang telah ditutup tanpa ada pemenang.',
+            style: const TextStyle(fontSize: 13, height: 1.4),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Tutup', style: TextStyle(fontWeight: FontWeight.w700)),
+            ),
+          ],
+        ),
+      );
+    }
+  }
+
+  Future<void> _pollAuctionState() async {
+    final id = auctionId;
+    if (id == null) return;
+    final a = await ApiService.getAuctionById(id);
+    if (!mounted || a == null) return;
+
+    final status = a['status']?.toString() ?? 'LIVE';
+    final cur = (a['currentPrice'] as num?)?.toInt() ?? current;
+    final rawBids = a['bids'] as List<dynamic>? ?? [];
+    final loadedBids = <MapEntry<String, int>>[];
+    for (final b in rawBids) {
+      final bidderId = (b['bidder']?['id'] as num?)?.toInt();
+      final rawName = b['bidder']?['name']?.toString() ?? 'Pembeli';
+      final displayName = _isCurrentUser(userId: bidderId, name: rawName) ? 'Anda' : rawName;
+      final amt = (b['amount'] as num?)?.toInt() ?? cur;
+      loadedBids.add(MapEntry(displayName, amt));
+    }
+
+    int nextSecs = secs;
+    if (a['endsAt'] != null) {
+      final end = DateTime.tryParse(a['endsAt'].toString());
+      if (end != null) {
+        final s = end.difference(DateTime.now()).inSeconds;
+        nextSecs = s > 0 ? s : 0;
+      }
+    }
+
+    setState(() {
+      current = cur;
+      secs = status == 'ENDED' || status == 'CANCELLED' ? 0 : nextSecs;
+      if (a['orderId'] != null) {
+        auctionOrderId = (a['orderId'] as num?)?.toInt();
+      }
+      if (loadedBids.isNotEmpty) {
+        bids
+          ..clear()
+          ..addAll(loadedBids);
+      }
+    });
+
+    if (status == 'ENDED' || status == 'CANCELLED') {
+      final winnerId = (a['winnerId'] as num?)?.toInt() ?? (a['winner']?['id'] as num?)?.toInt();
+      final winnerName = a['winner']?['name']?.toString();
+      _onAuctionEnded(
+        winnerId: winnerId,
+        winnerName: winnerName,
+        finalPrice: cur,
+        orderId: (a['orderId'] as num?)?.toInt(),
+      );
+    }
   }
 
   Future<void> _initVideo(String rawUrl) async {
@@ -1306,9 +1435,9 @@ class _AuctionState extends State<AuctionScreen> {
             current = newPrice;
             if (rawBid != null) {
               final rawBidder = rawBid['bidder'];
+              final bidderId = (rawBidder?['id'] as num?)?.toInt();
               final bidderName = rawBidder?['name']?.toString() ?? 'Penawar';
-              final isMe = bidderName.toLowerCase() == ApiService.currentBuyerName.toLowerCase() ||
-                  bidderName == 'Anda';
+              final isMe = _isCurrentUser(userId: bidderId, name: bidderName);
               final displayName = isMe ? 'Anda' : bidderName;
               final amt = (rawBid['amount'] as num?)?.toInt() ?? newPrice;
 
@@ -1332,42 +1461,16 @@ class _AuctionState extends State<AuctionScreen> {
       } else if (eventName == 'auction:ended') {
         if (!mounted) return;
         final finalPrice = (data['finalPrice'] as num?)?.toInt() ?? current;
-        final rawWinner = data['winner'];
-        final winnerName = rawWinner?['name']?.toString() ?? '';
+        final winnerId = (data['winnerId'] as num?)?.toInt() ??
+            (data['winner']?['id'] as num?)?.toInt();
+        final winnerName = data['winner']?['name']?.toString() ?? '';
         final orderId = (data['orderId'] as num?)?.toInt();
-        if (orderId != null) auctionOrderId = orderId;
-
-        final isMe = (rawWinner != null &&
-                winnerName.toLowerCase() == ApiService.currentBuyerName.toLowerCase()) ||
-            (bids.isNotEmpty && bids.first.key == 'Anda');
-
-        setState(() {
-          secs = 0;
-          current = finalPrice;
-          if (winnerName.isNotEmpty) {
-            final displayName = isMe ? 'Anda' : winnerName;
-            if (bids.isEmpty || bids.first.key != displayName) {
-              bids.insert(0, MapEntry(displayName, finalPrice));
-            }
-          }
-        });
-
-        if (isMe && !wonShown) {
-          wonShown = true;
-          push(
-            context,
-            MenangLelangScreen(
-              amount: finalPrice,
-              orderId: auctionOrderId,
-              productId: auctionProductId,
-              grade: auctionGrade,
-              category: auctionCategory,
-              title: lotTitle,
-              seller: lotSeller,
-              photoUrl: productPhoto,
-            ),
-          );
-        }
+        _onAuctionEnded(
+          winnerId: winnerId,
+          winnerName: winnerName,
+          finalPrice: finalPrice,
+          orderId: orderId,
+        );
       }
     } catch (e) {
       debugPrint('Error handle auction event: $e');
@@ -1430,12 +1533,22 @@ class _AuctionState extends State<AuctionScreen> {
     final rawBids = a['bids'] as List<dynamic>? ?? [];
     final loadedBids = <MapEntry<String, int>>[];
     for (final b in rawBids) {
+      final bidderId = (b['bidder']?['id'] as num?)?.toInt();
       final name = b['bidder']?['name']?.toString() ?? 'Pembeli';
+      final displayName = _isCurrentUser(userId: bidderId, name: name) ? 'Anda' : name;
       final amt = (b['amount'] as num?)?.toInt() ?? cur;
-      loadedBids.add(MapEntry(name, amt));
+      loadedBids.add(MapEntry(displayName, amt));
     }
     if (loadedBids.isEmpty && a['winner'] != null) {
-      loadedBids.add(MapEntry(a['winner']['name']?.toString() ?? 'Pemenang', cur));
+      final wId = (a['winner']?['id'] as num?)?.toInt();
+      final wName = a['winner']?['name']?.toString() ?? 'Pemenang';
+      loadedBids.add(MapEntry(_isCurrentUser(userId: wId, name: wName) ? 'Anda' : wName, cur));
+    }
+
+    final statusStr = a['status']?.toString() ?? 'LIVE';
+    final alreadyEnded = statusStr == 'ENDED' || statusStr == 'CANCELLED';
+    if (alreadyEnded) {
+      s = 0;
     }
 
     setState(() {
@@ -1448,8 +1561,11 @@ class _AuctionState extends State<AuctionScreen> {
       lotSeller =
           '${a['seller']?['sellerProfile']?['businessName'] ?? a['seller']?['name'] ?? ApiService.storeName} · Lot #${a['auctionCode'] ?? a['id']}';
       current = cur;
-      step = stp;
+      minStep = stp;
+      selectedStep = stp;
       secs = s;
+      isEndedStatus = alreadyEnded;
+      if (alreadyEnded) resultShown = true;
       productPhoto = resolvedPhoto;
       productVideo = video;
       bids
@@ -1465,6 +1581,7 @@ class _AuctionState extends State<AuctionScreen> {
   @override
   void dispose() {
     _timer.cancel();
+    _pollTimer?.cancel();
     _videoController?.dispose();
     if (_subscribedChannel != null) {
       try {
@@ -1481,7 +1598,7 @@ class _AuctionState extends State<AuctionScreen> {
 
   void _bid([int? customAmount]) async {
     if (ended) return;
-    final nextAmount = customAmount ?? (current + step);
+    final nextAmount = customAmount ?? (current + selectedStep);
     final previousCurrent = current;
     setState(() {
       current = nextAmount;
@@ -1616,11 +1733,16 @@ class _AuctionState extends State<AuctionScreen> {
                                       }
                                     });
                                   },
-                                  child: Center(
-                                    child: AspectRatio(
-                                      aspectRatio: _videoController!.value.aspectRatio > 0
-                                          ? _videoController!.value.aspectRatio
-                                          : 16 / 9,
+                                  child: FittedBox(
+                                    fit: BoxFit.cover,
+                                    clipBehavior: Clip.hardEdge,
+                                    child: SizedBox(
+                                      width: _videoController!.value.size.width > 0
+                                          ? _videoController!.value.size.width
+                                          : 16,
+                                      height: _videoController!.value.size.height > 0
+                                          ? _videoController!.value.size.height
+                                          : 9,
                                       child: VideoPlayer(_videoController!),
                                     ),
                                   ),
@@ -1684,6 +1806,21 @@ class _AuctionState extends State<AuctionScreen> {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
+                              if (productVideo != null &&
+                                  productVideo!.isNotEmpty &&
+                                  !_isVideoInitialized)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                                  margin: const EdgeInsets.only(right: 6),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0x77000000),
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                  child: const Text(
+                                    'Memuat video...',
+                                    style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w600),
+                                  ),
+                                ),
                               if (_isVideoInitialized && _videoController != null)
                                 GestureDetector(
                                   onTap: () {
@@ -1903,32 +2040,32 @@ class _AuctionState extends State<AuctionScreen> {
                         const Text('Tempatkan Penawaran',
                             style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
                         const Spacer(),
-                        Text('Kenaikan minimum ${rp(step)}',
+                        Text('Kenaikan minimum ${rp(minStep)}',
                             style: const TextStyle(fontSize: 10, color: C.mute)),
                       ]),
                       const SizedBox(height: 10),
                       Row(children: [
-                        for (final v in [step, step * 2, step * 5])
+                        for (final v in [minStep, minStep * 2, minStep * 5])
                           Expanded(
                             child: GestureDetector(
-                              onTap: () => setState(() => step = v),
+                              onTap: () => setState(() => selectedStep = v),
                               child: Container(
                                 height: 40,
-                                margin: EdgeInsets.only(right: v == step * 5 ? 0 : 8),
+                                margin: EdgeInsets.only(right: v == minStep * 5 ? 0 : 8),
                                 alignment: Alignment.center,
                                 decoration: BoxDecoration(
-                                  gradient: step == v ? headerGradient : null,
-                                  color: step == v ? null : Colors.white,
+                                  gradient: selectedStep == v ? headerGradient : null,
+                                  color: selectedStep == v ? null : Colors.white,
                                   borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(color: step == v ? C.navy : C.line),
+                                  border: Border.all(color: selectedStep == v ? C.navy : C.line),
                                 ),
                                 child: Row(mainAxisSize: MainAxisSize.min, children: [
                                   Text('+${rp(v).replaceFirst('Rp ', '')}',
                                       style: TextStyle(
                                           fontWeight: FontWeight.w800,
                                           fontSize: 12,
-                                          color: step == v ? Colors.white : C.navy)),
-                                  if (step == v) ...[
+                                          color: selectedStep == v ? Colors.white : C.navy)),
+                                  if (selectedStep == v) ...[
                                     const SizedBox(width: 4),
                                     const Icon(Icons.star, size: 11, color: C.amber),
                                   ],
@@ -1941,7 +2078,7 @@ class _AuctionState extends State<AuctionScreen> {
                       Row(children: [
                         const Text('Bid Anda', style: TextStyle(fontSize: 12, color: C.mute)),
                         const Spacer(),
-                        Text(rp(current + step),
+                        Text(rp(current + selectedStep),
                             style: const TextStyle(
                                 fontWeight: FontWeight.w800, fontSize: 20, color: C.navy)),
                       ]),

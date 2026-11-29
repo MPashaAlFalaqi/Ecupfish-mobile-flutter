@@ -177,6 +177,23 @@ class ApiService {
     return [];
   }
 
+  /// Ambil detail satu sesi lelang terbaru (GET /api/auctions/:id)
+  static Future<Map<String, dynamic>?> getAuctionById(int id) async {
+    try {
+      final uri = Uri.parse('$baseUrl/api/auctions/$id');
+      final res = await http.get(uri).timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) {
+        final json = jsonDecode(res.body);
+        if (json['data'] is Map) {
+          return Map<String, dynamic>.from(json['data']);
+        }
+      }
+    } catch (e) {
+      debugPrint('ApiService.getAuctionById error: $e');
+    }
+    return null;
+  }
+
   /// Tempatkan tawaran lelang (POST /api/auctions/:id/bids)
   static Future<Map<String, dynamic>?> placeBid(int auctionId, int amount) async {
     try {
@@ -258,6 +275,7 @@ class ApiService {
   }
 
   /// Profil pembeli aktif dari mobile (dinamis sesuai akun/checkout)
+  static int? currentBuyerId;
   static String currentBuyerName = 'OKTA';
   static String currentBuyerUsername = '';
   static String currentBuyerEmail = 'okta-0447@ecupfish.com';
@@ -268,6 +286,9 @@ class ApiService {
 
   static void _applyUser(dynamic u) {
     if (u is! Map) return;
+    if (u['id'] is num) {
+      currentBuyerId = (u['id'] as num).toInt();
+    }
     if (u['name'] != null && u['name'].toString().isNotEmpty) {
       currentBuyerName = u['name'].toString();
     }
@@ -287,6 +308,7 @@ class ApiService {
     final rt = _refreshToken;
     _buyerToken = null;
     _refreshToken = null;
+    currentBuyerId = null;
     unreadNotifCount.value = 0;
     currentBuyerPhotoUrl = null;
     currentBuyerUsername = '';
