@@ -1,8 +1,12 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'account.dart';
+import 'api_service.dart';
 import 'core.dart';
 import 'forgot.dart';
+import 'google_web_btn.dart';
+import 'motion.dart';
 import 'order.dart';
 import 'shop.dart';
 
@@ -73,7 +77,7 @@ class SplashScreen extends StatelessWidget {
 }
 
 void _enterApp(BuildContext context) => Navigator.pushAndRemoveUntil(
-    context, MaterialPageRoute(builder: (_) => const MainShell()), (r) => false);
+    context, smoothRoute(const MainShell()), (r) => false);
 
 // ───────────── Masuk Akun ─────────────
 class LoginScreen extends StatefulWidget {
@@ -87,6 +91,7 @@ class _LoginState extends State<LoginScreen> {
   final pass = TextEditingController();
   String? error;
   int fails = 0;
+  bool _googleLoading = false;
 
   @override
   void dispose() {
@@ -95,7 +100,7 @@ class _LoginState extends State<LoginScreen> {
     super.dispose();
   }
 
-  void _login() {
+  Future<void> _login() async {
     if (email.text.trim().isEmpty || pass.text.length < 6) {
       fails++;
       if (fails >= 3) {
@@ -107,7 +112,38 @@ class _LoginState extends State<LoginScreen> {
       }
       return;
     }
-    _enterApp(context);
+    final ok = await ApiService.login(email.text.trim(), pass.text);
+    if (!mounted) return;
+    if (ok) {
+      _enterApp(context);
+    } else if (ApiService.lastError?.startsWith('Koneksi') == true) {
+      setState(() => error = ApiService.lastError);
+    } else {
+      fails++;
+      if (fails >= 3) {
+        setState(() => error = null);
+        _showLocked();
+      } else {
+        setState(() => error = ApiService.lastError ??
+            'Email atau kata sandi yang kamu masukkan salah. Coba periksa kembali, atau reset kata sandi jika lupa.');
+      }
+    }
+  }
+
+  Future<void> _loginWithGoogle() async {
+    if (_googleLoading) return;
+    setState(() {
+      _googleLoading = true;
+      error = null;
+    });
+    final ok = await ApiService.loginWithGoogle();
+    if (!mounted) return;
+    setState(() => _googleLoading = false);
+    if (ok) {
+      _enterApp(context);
+    } else if (ApiService.lastError != null) {
+      setState(() => error = ApiService.lastError);
+    }
   }
 
   void _showLocked() => showDialog(
@@ -169,7 +205,7 @@ class _LoginState extends State<LoginScreen> {
                 alignment: Alignment.centerRight,
                 child: TextButton(
                   onPressed: () => push(context, const ForgotPasswordScreen()),
-                  child: const Text('Lupa Kata Sandi?',
+                  child: const Text('Lupa kata sandi?',
                       style: TextStyle(color: C.navy, fontWeight: FontWeight.w700, fontSize: 12)),
                 ),
               ),
@@ -177,7 +213,16 @@ class _LoginState extends State<LoginScreen> {
               const SizedBox(height: 14),
               const OrDivider(),
               const SizedBox(height: 14),
-              GoldOutlineBtn('Google', onTap: () => _enterApp(context)),
+              if (kIsWeb)
+                buildGoogleWebButton(
+                  onSuccess: () => _enterApp(context),
+                  onError: (msg) => setState(() => error = msg),
+                )
+              else
+                GoldOutlineBtn(
+                  _googleLoading ? 'Menghubungkan Google...' : 'Google',
+                  onTap: _googleLoading ? () {} : _loginWithGoogle,
+                ),
               const SizedBox(height: 6),
               LinkLine('Belum punya akun?', 'Daftar di sini.',
                   onTap: () => push(context, const RegisterScreen())),
@@ -201,6 +246,7 @@ class _RegisterState extends State<RegisterScreen> {
   final email = TextEditingController();
   final pass = TextEditingController();
   String? error;
+  bool _googleLoading = false;
 
   @override
   void dispose() {
@@ -210,7 +256,7 @@ class _RegisterState extends State<RegisterScreen> {
     super.dispose();
   }
 
-  void _register() {
+  Future<void> _register() async {
     final digits = phone.text.replaceAll(RegExp(r'\D'), '');
     String? e;
     if (name.text.trim().isEmpty) {
@@ -224,9 +270,41 @@ class _RegisterState extends State<RegisterScreen> {
     }
     setState(() => error = e);
     if (e != null) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('Akun berhasil dibuat. Silakan masuk.')));
-    Navigator.pop(context);
+
+    final ok = await ApiService.register(
+      name: name.text.trim(),
+      email: email.text.trim(),
+      phone: phone.text.trim(),
+      address: address.text.trim().isNotEmpty
+          ? address.text.trim()
+          : 'Malang, Jawa Timur',
+      password: pass.text,
+    );
+
+    if (!mounted) return;
+    if (ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Akun berhasil dibuat. Silakan masuk.')));
+      Navigator.pop(context);
+    } else {
+      setState(() => error = ApiService.lastError ?? 'Gagal mendaftar akun ke server.');
+    }
+  }
+
+  Future<void> _registerWithGoogle() async {
+    if (_googleLoading) return;
+    setState(() {
+      _googleLoading = true;
+      error = null;
+    });
+    final ok = await ApiService.loginWithGoogle();
+    if (!mounted) return;
+    setState(() => _googleLoading = false);
+    if (ok) {
+      _enterApp(context);
+    } else if (ApiService.lastError != null) {
+      setState(() => error = ApiService.lastError);
+    }
   }
 
   @override
@@ -263,7 +341,16 @@ class _RegisterState extends State<RegisterScreen> {
               const SizedBox(height: 14),
               const OrDivider(),
               const SizedBox(height: 14),
-              GoldOutlineBtn('Google', onTap: () => _enterApp(context)),
+              if (kIsWeb)
+                buildGoogleWebButton(
+                  onSuccess: () => _enterApp(context),
+                  onError: (msg) => setState(() => error = msg),
+                )
+              else
+                GoldOutlineBtn(
+                  _googleLoading ? 'Menghubungkan Google...' : 'Google',
+                  onTap: _googleLoading ? () {} : _registerWithGoogle,
+                ),
               const SizedBox(height: 6),
               LinkLine('Sudah punya akun?', 'Masuk', onTap: () => Navigator.pop(context)),
             ]),
@@ -283,12 +370,13 @@ class MainShell extends StatefulWidget {
 class _MainShellState extends State<MainShell>
     with SingleTickerProviderStateMixin {
   late int index = widget.initialIndex;
+  int _dir = 1;
 
-  // animasi fade + naik pelan saat pindah tab
+  // animasi geser + scale + fade halus mengikuti arah perpindahan tab
   late final AnimationController _swap = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 340), value: 1);
+      vsync: this, duration: const Duration(milliseconds: 420), value: 1);
   late final Animation<double> _swapCurve =
-      CurvedAnimation(parent: _swap, curve: Curves.easeOutCubic);
+      CurvedAnimation(parent: _swap, curve: Curves.easeOutQuart);
 
   static const items = [
     (Icons.home_outlined, Icons.home, 'Beranda'),
@@ -304,9 +392,15 @@ class _MainShellState extends State<MainShell>
   }
 
   void _go(int i) {
+    if (i == 2) {
+      ordersRefreshTick.value++;
+    }
     if (i == index) return;
     HapticFeedback.selectionClick();
-    setState(() => index = i);
+    setState(() {
+      _dir = i > index ? 1 : -1;
+      index = i;
+    });
     _swap.forward(from: 0);
   }
 
@@ -320,11 +414,19 @@ class _MainShellState extends State<MainShell>
             OrdersScreen(),
             ProfileScreen(),
           ]),
-          builder: (_, child) => Opacity(
-            opacity: _swapCurve.value.clamp(0.0, 1.0).toDouble(),
-            child: Transform.translate(
-                offset: Offset(0, (1 - _swapCurve.value) * 14), child: child),
-          ),
+          builder: (_, child) {
+            final v = _swapCurve.value.clamp(0.0, 1.0).toDouble();
+            return Opacity(
+              opacity: v,
+              child: Transform.translate(
+                offset: Offset(_dir * (1 - v) * 28, 0),
+                child: Transform.scale(
+                  scale: 0.985 + (0.015 * v),
+                  child: child,
+                ),
+              ),
+            );
+          },
         ),
         bottomNavigationBar: SafeArea(
           child: Container(

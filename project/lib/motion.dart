@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 
-/// Transisi antar halaman: halaman baru geser + fade dari kanan,
-/// halaman di bawahnya bergeser sedikit ke kiri (terasa berlapis & halus).
+/// Transisi antar halaman: halaman baru geser + scale + fade dari kanan,
+/// halaman di bawahnya bergeser sedikit ke kiri + scale down (terasa berlapis & halus).
 class SmoothPageTransitions extends PageTransitionsBuilder {
   const SmoothPageTransitions();
 
@@ -15,24 +15,53 @@ class SmoothPageTransitions extends PageTransitionsBuilder {
     Widget child,
   ) {
     final enter = CurvedAnimation(
-        parent: animation,
-        curve: Curves.easeOutCubic,
-        reverseCurve: Curves.easeInCubic);
+      parent: animation,
+      curve: Curves.easeOutQuart,
+      reverseCurve: Curves.easeInCubic,
+    );
     final cover = CurvedAnimation(
-        parent: secondaryAnimation,
-        curve: Curves.easeOutCubic,
-        reverseCurve: Curves.easeInCubic);
+      parent: secondaryAnimation,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
     return SlideTransition(
-      position: Tween<Offset>(begin: Offset.zero, end: const Offset(-0.07, 0))
+      position: Tween<Offset>(begin: Offset.zero, end: const Offset(-0.08, 0))
           .animate(cover),
-      child: SlideTransition(
-        position: Tween<Offset>(begin: const Offset(0.10, 0), end: Offset.zero)
-            .animate(enter),
-        child: FadeTransition(opacity: enter, child: child),
+      child: ScaleTransition(
+        scale: Tween<double>(begin: 1.0, end: 0.97).animate(cover),
+        child: SlideTransition(
+          position: Tween<Offset>(begin: const Offset(0.22, 0), end: Offset.zero)
+              .animate(enter),
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.97, end: 1.0).animate(enter),
+            child: FadeTransition(opacity: enter, child: child),
+          ),
+        ),
       ),
     );
   }
 }
+
+/// Membuat rute halaman dengan transisi smooth bertempo lebih tenang.
+PageRoute<T> smoothRoute<T>(
+  Widget page, {
+  Duration duration = const Duration(milliseconds: 420),
+  Duration reverseDuration = const Duration(milliseconds: 360),
+}) =>
+    PageRouteBuilder<T>(
+      transitionDuration: duration,
+      reverseTransitionDuration: reverseDuration,
+      pageBuilder: (_, __, ___) => page,
+      transitionsBuilder: (context, animation, secondaryAnimation, child) =>
+          const SmoothPageTransitions().buildTransitions<T>(
+        ModalRoute.of(context) as PageRoute<T>? ??
+            PageRouteBuilder<T>(pageBuilder: (_, __, ___) => page),
+        context,
+        animation,
+        secondaryAnimation,
+        child,
+      ),
+    );
 
 /// Muncul dengan fade + naik pelan. [index] mengatur jeda antar elemen (stagger).
 class Reveal extends StatefulWidget {

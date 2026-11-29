@@ -4,13 +4,14 @@ import 'package:flutter/services.dart';
 import 'account.dart';
 import 'core.dart';
 import 'order.dart';
+import 'api_service.dart';
 
 // ───────────── Status Pengiriman ─────────────
 class StatusPengirimanScreen extends StatelessWidget {
   final Order o;
   const StatusPengirimanScreen(this.o, {super.key});
 
-  Widget _notice(String text, {bool warn = true}) => Container(
+  Widget _notice(String text) => Container(
         margin: const EdgeInsets.only(bottom: 12),
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
@@ -170,11 +171,14 @@ class StatusPengirimanScreen extends StatelessWidget {
                       const SizedBox(width: 12),
                       Expanded(
                         child: shipped
-                            ? const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                                Text('JNE Live Fish',
-                                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
-                                Text('Resi 12345678',
-                                    style: TextStyle(fontSize: 12, color: C.mute)),
+                            ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                Text(o.courier ?? 'JNE YES',
+                                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
+                                Text(
+                                    o.trackingNumber != null && o.trackingNumber!.isNotEmpty
+                                        ? 'Resi ${o.trackingNumber}'
+                                        : 'Resi sedang diinput penjual',
+                                    style: const TextStyle(fontSize: 12, color: C.mute)),
                               ])
                             : const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                                 Text('Belum Tersedia',
@@ -183,11 +187,11 @@ class StatusPengirimanScreen extends StatelessWidget {
                                     style: TextStyle(fontSize: 11, color: C.mute)),
                               ]),
                       ),
-                      if (shipped)
+                      if (shipped && o.trackingNumber != null && o.trackingNumber!.isNotEmpty)
                         IconButton(
                           icon: const Icon(Icons.copy, size: 18, color: C.blue),
                           onPressed: () {
-                            Clipboard.setData(const ClipboardData(text: '12345678'));
+                            Clipboard.setData(ClipboardData(text: o.trackingNumber!));
                             ScaffoldMessenger.of(context)
                                 .showSnackBar(const SnackBar(content: Text('Nomor resi disalin')));
                           },
@@ -202,7 +206,7 @@ class StatusPengirimanScreen extends StatelessWidget {
                         'Estimasi tiba dalam 1-2 hari kerja. Harap pastikan seseorang tersedia untuk menerima paket guna menjaga kesehatan ikan.'),
                   if (!shipped) ...[
                     GoldOutlineBtn('Hubungi Penjual',
-                        onTap: () => push(context, const ChatScreen(seller: 'Betta King Jakarta'))),
+                        onTap: () => push(context, const ChatScreen())),
                     Center(
                       child: TextButton(
                         onPressed: () async {
@@ -218,7 +222,30 @@ class StatusPengirimanScreen extends StatelessWidget {
                             ),
                           );
                           if (ok == true && context.mounted) {
-                            cart.cancel(o);
+                            if (o.backendOrderId != null) {
+                              final cancelled = await ApiService.cancelOrder(o.backendOrderId!);
+                              if (!context.mounted) return;
+                              if (!cancelled) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      ApiService.lastError ?? 'Gagal membatalkan pesanan.',
+                                    ),
+                                    backgroundColor: Colors.redAccent,
+                                  ),
+                                );
+                                return;
+                              }
+                            }
+                            o.statusPayment = 'CANCELLED';
+                            o.cancelledReason = 'Dibatalkan oleh pembeli.';
+                            cart.refresh();
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Pesanan berhasil dibatalkan.'),
+                                backgroundColor: Color(0xFF2EAD5B),
+                              ),
+                            );
                             Navigator.popUntil(context, (r) => r.isFirst);
                           }
                         },
@@ -227,10 +254,37 @@ class StatusPengirimanScreen extends StatelessWidget {
                       ),
                     ),
                   ] else ...[
-                    if (step == 2) Btn('Pesanan Diterima', onTap: () => cart.advance(o)),
+                    if (step == 2)
+                      Btn(
+                        'Pesanan Diterima',
+                        onTap: () async {
+                          final ok = await showDialog<bool>(
+                            context: context,
+                            builder: (c) => AlertDialog(
+                              title: const Text('Konfirmasi Diterima'),
+                              content: const Text(
+                                  'Apakah Anda yakin paket ikan cupang telah tiba dan diterima dengan baik?'),
+                              actions: [
+                                TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Batal')),
+                                TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Ya, Diterima')),
+                              ],
+                            ),
+                          );
+                          if (ok == true && context.mounted) {
+                            if (o.backendOrderId != null) {
+                              await ApiService.confirmDelivery(o.backendOrderId!);
+                            }
+                            cart.setOrderStep(o, 3);
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                                content: Text('Pesanan berhasil dikonfirmasi diterima!'),
+                                backgroundColor: Color(0xFF2EAD5B),
+                              ));
+                            }
+                          }
+                        },
+                      ),
                     if (step == 2) const SizedBox(height: 10),
-                    Btn('Berikan Ulasan', gold: true, onTap: () => push(context, ReviewScreen(o))),
-                    const SizedBox(height: 10),
                     GoldOutlineBtn('Ajukan Klaim Garansi', onTap: () => push(context, const ClaimScreen())),
                     const SizedBox(height: 8),
                     const Text('*Pastikan melakukan video unboxing tanpa jeda untuk klaim garansi',
@@ -254,149 +308,34 @@ Widget _sectionTitleExtra(IconData i, String t) => Padding(
       ]),
     );
 
-// ───────────── Beri Ulasan ─────────────
-class ReviewScreen extends StatefulWidget {
-  final Order o;
-  const ReviewScreen(this.o, {super.key});
-  @override
-  State<ReviewScreen> createState() => _ReviewState();
-}
-
-class _ReviewState extends State<ReviewScreen> {
-  static const tags = ['Ikan Sehat', 'Warna Cerah', 'Packing Rapi', 'Pengiriman Cepat', 'Sesuai Deskripsi', 'Peternak Ramah'];
-  int rating = 0;
-  final picked = <String>{};
-  bool anon = false;
-  bool photo = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final first = widget.o.lines.isNotEmpty ? widget.o.lines.first.$1 : null;
-    return Scaffold(
-      body: Column(children: [
-        const AppHeader('Beri Ulasan'),
-        Expanded(
-          child: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 16), children: [
-            Box(
-              child: Row(children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: Container(
-                      width: 48,
-                      height: 48,
-                      decoration: const BoxDecoration(gradient: darkCard),
-                      child: const Icon(Icons.set_meal, color: C.orange)),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(first?.name ?? (widget.o.names.isEmpty ? 'Pesanan' : widget.o.names.first),
-                        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
-                    Text(
-                        '${first?.seller ?? 'Betta King Jakarta'} · 1x · Grade ${first?.grade ?? 'A'}',
-                        style: const TextStyle(fontSize: 11, color: C.mute)),
-                  ]),
-                ),
-              ]),
-            ),
-            const SizedBox(height: 4),
-            const Text('Bagaimana kualitas & kesehatan ikan yang Anda terima?',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-              for (var i = 1; i <= 5; i++)
-                IconButton(
-                  iconSize: 36,
-                  onPressed: () => setState(() => rating = i),
-                  icon: Icon(i <= rating ? Icons.star : Icons.star_border,
-                      color: i <= rating ? C.amber : C.sky),
-                ),
-            ]),
-            Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.center, children: [
-              for (final t in tags)
-                GestureDetector(
-                  onTap: () => setState(() => picked.contains(t) ? picked.remove(t) : picked.add(t)),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                    decoration: BoxDecoration(
-                      color: picked.contains(t) ? C.navy : Colors.white,
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: picked.contains(t) ? C.navy : C.line),
-                    ),
-                    child: Text(t,
-                        style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: picked.contains(t) ? Colors.white : C.navy)),
-                  ),
-                ),
-            ]),
-            const SizedBox(height: 14),
-            TextField(
-              maxLines: 4,
-              maxLength: 300,
-              decoration: fieldDec('Ceritakan pengalaman Anda membeli di toko ini...', fill: C.field),
-            ),
-            GestureDetector(
-              onTap: () => setState(() => photo = !photo),
-              child: Container(
-                width: 64,
-                height: 64,
-                decoration: BoxDecoration(
-                  color: C.field,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: photo ? Colors.green : C.sky),
-                ),
-                child: Icon(photo ? Icons.check : Icons.photo_camera_outlined,
-                    color: photo ? Colors.green : C.blue),
-              ),
-            ),
-            const SizedBox(height: 8),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              controlAffinity: ListTileControlAffinity.leading,
-              value: anon,
-              onChanged: (v) => setState(() => anon = v ?? false),
-              title: const Text('Sembunyikan nama saya (tampil sebagai "Pembeli eCupFish")',
-                  style: TextStyle(fontSize: 12)),
-            ),
-          ]),
-        ),
-        Container(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-            boxShadow: [BoxShadow(color: C.shadow, blurRadius: 14)],
-          ),
-          child: SafeArea(
-            top: false,
-            child: Btn('Beri Ulasan',
-                gold: true,
-                onTap: rating == 0
-                    ? null
-                    : () {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Terima kasih atas ulasan Anda!')));
-                        Navigator.pop(context);
-                      }),
-          ),
-        ),
-      ]),
-    );
-  }
-}
-
 // ───────────── Menang Lelang ─────────────
 class MenangLelangScreen extends StatefulWidget {
   final int amount;
-  const MenangLelangScreen({super.key, required this.amount});
+  final int? orderId;
+  final int? productId;
+  final String? grade;
+  final String? category;
+  final String? title;
+  final String? seller;
+  final String? photoUrl;
+  const MenangLelangScreen({
+    super.key,
+    required this.amount,
+    this.orderId,
+    this.productId,
+    this.grade,
+    this.category,
+    this.title,
+    this.seller,
+    this.photoUrl,
+  });
   @override
   State<MenangLelangScreen> createState() => _MenangState();
 }
 
 class _MenangState extends State<MenangLelangScreen> {
   late final Timer _t;
-  int secs = 7112; // 01:58:32
+  int secs = 86400; // 24:00:00 (sesuai paymentDueAt 24 jam backend)
 
   @override
   void initState() {
@@ -415,6 +354,45 @@ class _MenangState extends State<MenangLelangScreen> {
   String get clock {
     String two(int v) => v.toString().padLeft(2, '0');
     return '${two(secs ~/ 3600)}:${two(secs % 3600 ~/ 60)}:${two(secs % 60)}';
+  }
+
+  void _bayarLelang() {
+    final itemName = widget.title ?? 'Ikan Cupang Lelang';
+    final sellerLabel =
+        (widget.seller != null && widget.seller!.trim().isNotEmpty)
+            ? widget.seller!.split('·').first.trim()
+            : ApiService.storeName;
+    final g = (widget.grade != null && widget.grade!.isNotEmpty)
+        ? widget.grade!
+        : 'A';
+    final auctionFish = Fish(
+      (widget.productId ?? 1).toString(),
+      itemName,
+      sellerLabel,
+      widget.category ?? 'Cupang',
+      g,
+      'Grade $g',
+      widget.amount,
+      5.0,
+      0,
+      'Item pemenang lelang eCupFish.',
+      stock: 1,
+      photoUrl: (widget.photoUrl != null && widget.photoUrl!.isNotEmpty)
+          ? ApiService.resolveUrl(widget.photoUrl!)
+          : null,
+    );
+    final auctionDraft = Draft(
+      [(auctionFish, 1)],
+      [itemName],
+      widget.amount,
+    );
+    push(
+      context,
+      CheckoutScreen(
+        initialDraft: auctionDraft,
+        existingOrderId: widget.orderId,
+      ),
+    );
   }
 
   @override
@@ -468,20 +446,28 @@ class _MenangState extends State<MenangLelangScreen> {
                         border: Border.all(color: Colors.white24)),
                     child: Row(children: [
                       Container(
-                        width: 48,
-                        height: 48,
+                        width: 54,
+                        height: 54,
                         decoration: BoxDecoration(
                             gradient: darkCard, borderRadius: BorderRadius.circular(10)),
-                        child: const Icon(Icons.set_meal, color: C.orange),
+                        clipBehavior: Clip.antiAlias,
+                        child: (widget.photoUrl != null && widget.photoUrl!.isNotEmpty)
+                            ? Image.network(
+                                ApiService.resolveUrl(widget.photoUrl!),
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) =>
+                                    const Icon(Icons.set_meal, color: C.orange),
+                              )
+                            : const Icon(Icons.set_meal, color: C.orange),
                       ),
                       const SizedBox(width: 10),
-                      const Expanded(
+                      Expanded(
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text('Halfmoon Multi Copper Galaxy',
-                              style: TextStyle(
+                          Text(widget.title ?? 'Halfmoon Multi Copper Galaxy',
+                              style: const TextStyle(
                                   color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
-                          Text('Betta King Jakarta · Lot #12',
-                              style: TextStyle(color: Colors.white60, fontSize: 11)),
+                          Text(widget.seller ?? '${ApiService.storeName} · Lot #12',
+                              style: const TextStyle(color: Colors.white60, fontSize: 11)),
                         ]),
                       ),
                       Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
@@ -515,12 +501,10 @@ class _MenangState extends State<MenangLelangScreen> {
               ),
               child: SafeArea(
                 top: false,
-                child: Btn('Bayar Sekarang',
-                    onTap: () => push(
-                        context,
-                        PaymentScreen(
-                            draft: Draft(const [], const ['Halfmoon Multi Copper Galaxy (Lelang)'],
-                                widget.amount)))),
+                child: Btn(
+                  'Bayar Sekarang',
+                  onTap: _bayarLelang,
+                ),
               ),
             ),
           ]),

@@ -39,15 +39,13 @@ ThemeData buildTheme() {
   );
   return base.copyWith(
     textTheme: base.textTheme.apply(bodyColor: C.ink, displayColor: C.ink),
-    pageTransitionsTheme: const PageTransitionsTheme(builders: {
-      TargetPlatform.android: SmoothPageTransitions(),
-      TargetPlatform.iOS: SmoothPageTransitions(),
+    pageTransitionsTheme: PageTransitionsTheme(builders: {
+      for (final p in TargetPlatform.values) p: const SmoothPageTransitions(),
     }),
   );
 }
 
-void push(BuildContext c, Widget w) =>
-    Navigator.push(c, MaterialPageRoute(builder: (_) => w));
+Future<T?> push<T>(BuildContext c, Widget w) => Navigator.push<T>(c, smoothRoute<T>(w));
 
 String rp(int v) =>
     'Rp ${v.toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (m) => '.')}';
@@ -58,34 +56,89 @@ class Fish {
   final String id, name, seller, type, grade, cat, desc;
   final int price, reviews, stock;
   final double rating;
+  final String? photoUrl;
+  final int? ageMonths;
   const Fish(this.id, this.name, this.seller, this.type, this.grade, this.cat,
       this.price, this.rating, this.reviews, this.desc,
-      {this.stock = 5});
+      {this.stock = 5, this.photoUrl, this.ageMonths});
+
+  String get ageText => '${ageMonths ?? 4} Bulan';
 }
 
-const _desc =
-    'Betta Fish kualitas kontes. Ikan memiliki proporsi badan yang seimbang '
-    '(body mass index ideal) dengan form sirip yang rapi dan bukaan ekor yang '
-    'maksimal.';
+class FishStore extends ChangeNotifier {
+  List<Fish> _items = [];
+  bool _loading = true;
+  String? _error;
+  List<String> _categories = ['All'];
 
-const fishes = [
-  Fish('1', 'Plakat Blue Rim', 'Betta King Jakarta', 'Plakat', 'A', 'Contest', 150000, 4.9, 24, _desc),
-  Fish('2', 'Halfmoon Galaxy Koi', 'Halfmoon Galaxy', 'Halfmoon', 'S', 'Contest', 325000, 5.0, 12, _desc),
-  Fish('3', 'Halfmoon Multi Copper Galaxy', 'Halfmoon Galaxy', 'Halfmoon', 'B', 'Contest', 450000, 4.9, 31, _desc),
-  Fish('4', 'Halfmoon Multi Blue Rim Pure', 'Halfmoon Galaxy', 'Halfmoon', 'A', 'Player', 275000, 4.8, 18, _desc),
-  Fish('5', 'Halfmoon Multi Fancy Avatar', 'Halfmoon Galaxy', 'Halfmoon', 'S', 'Contest', 850000, 5.0, 9, _desc),
-  Fish('6', 'Halfmoon Marble Multi Splash', 'Betta King Jakarta', 'Halfmoon', 'B', 'Pet', 95000, 4.7, 45, _desc),
-  Fish('7', 'Nemo Classic Multi', 'Nemo Aquatic Farm', 'Nemo', 'B', 'Pet', 85000, 4.7, 45, _desc),
-  Fish('8', 'Super Red Plakat', 'Super Red Betta', 'Plakat', 'A', 'Player', 120000, 4.6, 38, _desc),
-];
+  List<Fish> get items => _items;
+  bool get loading => _loading;
+  String? get error => _error;
+  List<String> get categories => _categories;
+
+  void setItems(List<Fish> newItems) {
+    _items = List.of(newItems);
+    final Set<String> types = {'All'};
+    for (final f in newItems) {
+      if (f.type.isNotEmpty) types.add(f.type);
+    }
+    _categories = types.toList();
+    _error = null;
+    _loading = false;
+    notifyListeners();
+  }
+
+  void setLoading(bool val) {
+    _loading = val;
+    notifyListeners();
+  }
+}
+
+final fishStore = FishStore();
+
+List<Fish> get fishes => fishStore.items;
 
 /// Rincian pesanan sebelum dibayar (dari keranjang atau dari lelang).
 class Draft {
   final List<(Fish, int)> lines;
   final List<String> names;
   final int subtotal, ship, guarantee, discount;
-  const Draft(this.lines, this.names, this.subtotal,
-      {this.ship = 35000, this.guarantee = 15000, this.discount = 0});
+  final String recipientName;
+  final String recipientPhone;
+  final String shippingAddress;
+
+  const Draft(
+    this.lines,
+    this.names,
+    this.subtotal, {
+    this.ship = 35000,
+    this.guarantee = 15000,
+    this.discount = 0,
+    this.recipientName = '',
+    this.recipientPhone = '',
+    this.shippingAddress = '',
+  });
+
+  Draft copyWith({
+    String? recipientName,
+    String? recipientPhone,
+    String? shippingAddress,
+    int? ship,
+    int? guarantee,
+    int? discount,
+  }) =>
+      Draft(
+        lines,
+        names,
+        subtotal,
+        ship: ship ?? this.ship,
+        guarantee: guarantee ?? this.guarantee,
+        discount: discount ?? this.discount,
+        recipientName: recipientName ?? this.recipientName,
+        recipientPhone: recipientPhone ?? this.recipientPhone,
+        shippingAddress: shippingAddress ?? this.shippingAddress,
+      );
+
   int get total => subtotal + ship + guarantee - discount;
 }
 
@@ -96,9 +149,42 @@ class Order {
   final int subtotal, ship, guarantee, discount, total;
   final DateTime at;
   int step; // 0 dibayar/diproses, 1 diproses, 2 dikirim, 3 tiba
-  Order(this.id, this.payment, this.names, this.lines, this.subtotal, this.ship,
-      this.guarantee, this.discount, this.total, this.at,
-      {this.step = 0});
+  int? backendOrderId;
+  int? paymentId;
+  String? snapRedirectUrl;
+  String? snapToken;
+  String statusPayment; // 'PENDING' | 'PAID' | 'CANCELLED'
+  String? recipientName;
+  String? recipientPhone;
+  String? shippingAddress;
+  String? courier;
+  String? trackingNumber;
+  String? cancelledReason;
+
+  Order(
+    this.id,
+    this.payment,
+    this.names,
+    this.lines,
+    this.subtotal,
+    this.ship,
+    this.guarantee,
+    this.discount,
+    this.total,
+    this.at, {
+    this.step = 0,
+    this.backendOrderId,
+    this.paymentId,
+    this.snapRedirectUrl,
+    this.snapToken,
+    this.statusPayment = 'PAID',
+    this.recipientName,
+    this.recipientPhone,
+    this.shippingAddress,
+    this.courier,
+    this.trackingNumber,
+    this.cancelledReason,
+  });
 }
 
 class Cart extends ChangeNotifier {
@@ -182,11 +268,20 @@ class Cart extends ChangeNotifier {
   // "Konfirmasi Pembayaran" ditekan dua kali).
   final Map<Draft, Order> _placed = {};
 
-  Order place(Draft d, String payment) {
+  Order place(
+    Draft d,
+    String payment, {
+    String? customId,
+    int? backendOrderId,
+    int? paymentId,
+    String? snapRedirectUrl,
+    String? snapToken,
+    String statusPayment = 'PAID',
+  }) {
     final done = _placed[d];
     if (done != null) return done;
     final o = Order(
-      '#ECF-${DateTime.now().millisecondsSinceEpoch % 100000000}',
+      customId ?? '#ECF-${DateTime.now().millisecondsSinceEpoch % 100000000}',
       payment,
       d.names,
       d.lines,
@@ -196,6 +291,14 @@ class Cart extends ChangeNotifier {
       d.discount,
       d.total,
       DateTime.now(),
+      backendOrderId: backendOrderId,
+      paymentId: paymentId,
+      snapRedirectUrl: snapRedirectUrl,
+      snapToken: snapToken,
+      statusPayment: statusPayment,
+      recipientName: d.recipientName,
+      recipientPhone: d.recipientPhone,
+      shippingAddress: d.shippingAddress,
     );
     orders.insert(0, o);
     _placed[d] = o;
@@ -216,19 +319,30 @@ class Cart extends ChangeNotifier {
     if (o.step < 3) o.step++;
     notifyListeners();
   }
+
+  void setOrderStep(Order o, int step) {
+    o.step = step;
+    notifyListeners();
+  }
+
+  void refresh() {
+    notifyListeners();
+  }
 }
 
 final cart = Cart();
+final ValueNotifier<int> ordersRefreshTick = ValueNotifier<int>(0);
+final ValueNotifier<int> unreadNotifCount = ValueNotifier<int>(0);
 
 // ───────────────────────── HEADER GELOMBANG ─────────────────────────
 
 Path _wave(Size s, double dy) {
-  final h = s.height - 6 + dy;
+  final h = s.height - 8 + dy;
   return Path()
     ..moveTo(0, 0)
-    ..lineTo(0, h - 22)
-    ..quadraticBezierTo(s.width * .22, h - 52, s.width * .5, h - 26)
-    ..quadraticBezierTo(s.width * .8, h + 2, s.width, h - 30)
+    ..lineTo(0, h - 14)
+    ..quadraticBezierTo(s.width * .24, h - 34, s.width * .52, h - 16)
+    ..quadraticBezierTo(s.width * .8, h + 2, s.width, h - 18)
     ..lineTo(s.width, 0)
     ..close();
 }
@@ -265,7 +379,7 @@ class WaveHeader extends StatelessWidget {
           clipper: _WaveClipper(),
           child: Container(
             width: double.infinity,
-            padding: const EdgeInsets.only(bottom: 36),
+            padding: const EdgeInsets.only(bottom: 48),
             decoration: const BoxDecoration(gradient: headerGradient),
             child: child,
           ),
@@ -302,7 +416,7 @@ class AppHeader extends StatelessWidget {
         child: SafeArea(
           bottom: false,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
             child: Column(children: [
               Row(children: [
                 if (back) ...[const RoundBack(), const SizedBox(width: 12)],
@@ -315,7 +429,7 @@ class AppHeader extends StatelessWidget {
                 ),
                 ...actions,
               ]),
-              if (bottom != null) ...[const SizedBox(height: 8), bottom!],
+              if (bottom != null) ...[const SizedBox(height: 12), bottom!],
             ]),
           ),
         ),
@@ -627,31 +741,55 @@ class FishThumb extends StatelessWidget {
   final String? badge;
   const FishThumb(this.f, {super.key, this.compact = false, this.height, this.badge});
 
+  Widget _defaultThumb() => Center(
+        child: compact
+            ? const Icon(Icons.set_meal, size: 26, color: C.orange)
+            : const FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.set_meal, size: 40, color: C.orange),
+                  SizedBox(height: 4),
+                  Text('Foto Ikan',
+                      style: TextStyle(color: Color(0x99FFFFFF), fontSize: 11)),
+                ]),
+              ),
+      );
+
   @override
   Widget build(BuildContext context) => Container(
         height: height,
         width: double.infinity,
         decoration: const BoxDecoration(gradient: darkCard),
         child: Stack(children: [
-          Center(
-              child: compact
-                  ? const Icon(Icons.set_meal, size: 26, color: C.orange)
-                  : const Column(mainAxisSize: MainAxisSize.min, children: [
-                      Icon(Icons.set_meal, size: 40, color: C.orange),
-                      SizedBox(height: 4),
-                      Text('Foto Ikan',
-                          style: TextStyle(color: Color(0x99FFFFFF), fontSize: 11)),
-                    ])),
-          if (!compact)
+          Positioned.fill(
+            child: f.photoUrl != null && f.photoUrl!.isNotEmpty
+                ? (f.photoUrl!.startsWith('http://') || f.photoUrl!.startsWith('https://')
+                    ? Image.network(
+                        f.photoUrl!,
+                        fit: BoxFit.cover,
+                        width: double.infinity,
+                        height: double.infinity,
+                        errorBuilder: (_, __, ___) => _defaultThumb(),
+                      )
+                    : Image.asset(
+                        f.photoUrl!,
+                        fit: BoxFit.cover,
+                        width: double.infinity,
+                        height: double.infinity,
+                        errorBuilder: (_, __, ___) => _defaultThumb(),
+                      ))
+                : _defaultThumb(),
+          ),
+          if (!compact && badge != null)
             Positioned(
               top: 8,
               left: 8,
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
-                    color: const Color(0x66000000),
+                    color: const Color(0x99000000),
                     borderRadius: BorderRadius.circular(8)),
-                child: Text(badge ?? 'GRADE ${f.grade}',
+                child: Text(badge!,
                     style: const TextStyle(
                         color: Colors.white, fontSize: 9, fontWeight: FontWeight.w700)),
               ),
