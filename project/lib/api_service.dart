@@ -1342,22 +1342,87 @@ class ApiService {
       http.Response res;
 
       if (videoBytes != null && videoFilename != null) {
-        final req = http.MultipartRequest('POST', uri);
-        req.headers['Authorization'] = 'Bearer $token';
-        if (orderId != null) req.fields['orderId'] = orderId.toString();
-        if (orderCode != null) req.fields['orderCode'] = orderCode;
-        req.fields['reason'] = reason.isNotEmpty
-            ? reason
-            : 'Ikan mati saat unboxing paket diterima.';
-        req.fields['affectedQty'] = affectedQty.toString();
-        req.files.add(http.MultipartFile.fromBytes(
-          'video',
-          videoBytes,
-          filename: videoFilename,
-          contentType: _resolveVideoMediaType(videoFilename),
-        ));
-        final streamed = await req.send().timeout(const Duration(seconds: 120));
-        res = await http.Response.fromStream(streamed);
+        String? cloudVideoUrl;
+        try {
+          final signRes = await http
+              .post(
+                Uri.parse('$baseUrl/api/claims/sign-upload'),
+                headers: {'Authorization': 'Bearer $token'},
+              )
+              .timeout(const Duration(seconds: 10));
+          if (signRes.statusCode == 200) {
+            final signJson = jsonDecode(signRes.body);
+            final sig = signJson['data'];
+            if (sig is Map &&
+                sig['cloudName'] != null &&
+                sig['apiKey'] != null &&
+                sig['signature'] != null) {
+              final cloudReq = http.MultipartRequest(
+                'POST',
+                Uri.parse('https://api.cloudinary.com/v1_1/${sig['cloudName']}/auto/upload'),
+              );
+              cloudReq.fields['api_key'] = sig['apiKey'].toString();
+              cloudReq.fields['timestamp'] = sig['timestamp'].toString();
+              cloudReq.fields['signature'] = sig['signature'].toString();
+              cloudReq.fields['folder'] = sig['folder'].toString();
+              cloudReq.files.add(http.MultipartFile.fromBytes(
+                'file',
+                videoBytes,
+                filename: videoFilename,
+                contentType: _resolveVideoMediaType(videoFilename),
+              ));
+              final streamedCloud =
+                  await cloudReq.send().timeout(const Duration(seconds: 180));
+              final cloudRes = await http.Response.fromStream(streamedCloud);
+              if (cloudRes.statusCode >= 200 && cloudRes.statusCode < 300) {
+                final cloudData = jsonDecode(cloudRes.body);
+                cloudVideoUrl = cloudData['secure_url']?.toString();
+              } else {
+                debugPrint('Cloudinary claim upload failed (${cloudRes.statusCode}): ${cloudRes.body}');
+              }
+            }
+          }
+        } catch (e) {
+          debugPrint('Signed claim upload fallback to backend: $e');
+        }
+
+        if (cloudVideoUrl != null && cloudVideoUrl.isNotEmpty) {
+          res = await http
+              .post(
+                uri,
+                headers: {
+                  'Content-Type': 'application/json',
+                  'Authorization': 'Bearer $token',
+                },
+                body: jsonEncode({
+                  if (orderId != null) 'orderId': orderId,
+                  if (orderCode != null) 'orderCode': orderCode,
+                  'reason': reason.isNotEmpty
+                      ? reason
+                      : 'Ikan mati saat unboxing paket diterima.',
+                  'affectedQty': affectedQty,
+                  'videoUrl': cloudVideoUrl,
+                }),
+              )
+              .timeout(const Duration(seconds: 15));
+        } else {
+          final req = http.MultipartRequest('POST', uri);
+          req.headers['Authorization'] = 'Bearer $token';
+          if (orderId != null) req.fields['orderId'] = orderId.toString();
+          if (orderCode != null) req.fields['orderCode'] = orderCode;
+          req.fields['reason'] = reason.isNotEmpty
+              ? reason
+              : 'Ikan mati saat unboxing paket diterima.';
+          req.fields['affectedQty'] = affectedQty.toString();
+          req.files.add(http.MultipartFile.fromBytes(
+            'video',
+            videoBytes,
+            filename: videoFilename,
+            contentType: _resolveVideoMediaType(videoFilename),
+          ));
+          final streamed = await req.send().timeout(const Duration(seconds: 120));
+          res = await http.Response.fromStream(streamed);
+        }
       } else {
         res = await http
             .post(
